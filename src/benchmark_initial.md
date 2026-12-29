@@ -4,7 +4,6 @@ Benchmark — boot_loadings
 ## Ortam
 
 - R: R version 4.5.1 (2025-06-13 ucrt)
-- Tarih: 2026-12-29
 - Veri: 1000 × 20
 
 ## Tek çalıştırma (`n_boot = 100`)
@@ -15,7 +14,7 @@ t
 ```
 
     ##    user  system elapsed 
-    ##    0.56    0.06    0.62
+    ##    0.45    0.14    0.59
 
 ``` r
 data.frame(
@@ -25,9 +24,9 @@ data.frame(
 ```
 
     ##    metric value
-    ## 1    user  0.56
-    ## 2  system  0.06
-    ## 3 elapsed  0.62
+    ## 1    user  0.45
+    ## 2  system  0.14
+    ## 3 elapsed  0.59
 
 ![](benchmark_initial_files/figure-gfm/single-run-plot-1.png)<!-- -->
 
@@ -59,9 +58,9 @@ ozet
 ```
 
     ##        ifade min_ms median_ms  mem_MB n_itr
-    ## 1 n_boot_100  500.1     528.6  269.21    10
-    ## 2 n_boot_250 1051.5    1104.3  668.29    10
-    ## 3 n_boot_500 2032.1    2200.0 1333.43    10
+    ## 1 n_boot_100  504.8     520.3  269.21    10
+    ## 2 n_boot_250 1125.5    1365.5  668.29    10
+    ## 3 n_boot_500 2123.5    2155.4 1333.43    10
     ## 4     warmup    0.0       0.0    0.00    10
 
 ![](benchmark_initial_files/figure-gfm/bench-plot-1.png)<!-- -->![](benchmark_initial_files/figure-gfm/bench-plot-2.png)<!-- -->
@@ -73,7 +72,7 @@ Rprof("boot.prof", interval = 0.01)
 boot_loadings(B, n_boot = 500)
 Rprof(NULL)
 ozet_prof <- summaryRprof("boot.prof")
-head(ozet_prof$by.self, 15)
+head(ozet_prof$by.total, 15)
 ```
 
     ## 
@@ -127,23 +126,23 @@ head(ozet_prof$by.self, 15)
     ## V19 -0.022 -0.017  0.076  0.053  0.002 -0.061  0.115 -0.095 -0.036  0.091
     ## V20  0.141  0.069  0.029 -0.030  0.030  0.055  0.090  0.027 -0.010 -0.048
 
-|                  | self.time | self.pct | total.time | total.pct |
-|:-----------------|----------:|---------:|-----------:|----------:|
-| “La.svd”         |      0.46 |    25.00 |       0.57 |     30.98 |
-| “FUN”            |      0.20 |    10.87 |       0.35 |     19.02 |
-| “aperm.default”  |      0.17 |     9.24 |       0.23 |     12.50 |
-| “%\*%”           |      0.17 |     9.24 |       0.17 |      9.24 |
-| “is.finite”      |      0.11 |     5.98 |       0.11 |      5.98 |
-| “apply”          |      0.08 |     4.35 |       0.49 |     26.63 |
-| “array”          |      0.08 |     4.35 |       0.08 |      4.35 |
-| “svd”            |      0.05 |     2.72 |       0.69 |     37.50 |
-| “matrix”         |      0.05 |     2.72 |       0.05 |      2.72 |
-| “prcomp”         |      0.04 |     2.17 |       1.63 |     88.59 |
-| “prcomp.default” |      0.04 |     2.17 |       1.58 |     85.87 |
-| “is.na”          |      0.03 |     1.63 |       0.03 |      1.63 |
-| “max”            |      0.03 |     1.63 |       0.03 |      1.63 |
-| “sum”            |      0.03 |     1.63 |       0.03 |      1.63 |
-| “aperm”          |      0.02 |     1.09 |       0.33 |     17.93 |
+|                       | total.time | total.pct | self.time | self.pct |
+|:----------------------|-----------:|----------:|----------:|---------:|
+| “withCallingHandlers” |       1.46 |       100 |      0.01 |     0.68 |
+| “block_exec”          |       1.46 |       100 |      0.00 |     0.00 |
+| “call_block”          |       1.46 |       100 |      0.00 |     0.00 |
+| “doWithOneRestart”    |       1.46 |       100 |      0.00 |     0.00 |
+| “eng_r”               |       1.46 |       100 |      0.00 |     0.00 |
+| “eval”                |       1.46 |       100 |      0.00 |     0.00 |
+| “evaluate”            |       1.46 |       100 |      0.00 |     0.00 |
+| “evaluate::evaluate”  |       1.46 |       100 |      0.00 |     0.00 |
+| “in_dir”              |       1.46 |       100 |      0.00 |     0.00 |
+| “in_input_dir”        |       1.46 |       100 |      0.00 |     0.00 |
+| “knitr::knit”         |       1.46 |       100 |      0.00 |     0.00 |
+| “process_file”        |       1.46 |       100 |      0.00 |     0.00 |
+| “process_group”       |       1.46 |       100 |      0.00 |     0.00 |
+| “rmarkdown::render”   |       1.46 |       100 |      0.00 |     0.00 |
+| “with_handlers”       |       1.46 |       100 |      0.00 |     0.00 |
 
 ## profvis
 

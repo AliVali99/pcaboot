@@ -23,7 +23,6 @@ colnames(B) <- paste0("V", 1:20)
 ## Ortam
 
 - R: `r R.version.string`
-- Tarih: `r Sys.Date()`
 - Veri: 1000 × 20
 
 ## Tek çalıştırma (`n_boot = 100`)
@@ -92,7 +91,7 @@ Rprof("boot.prof", interval = 0.01)
 boot_loadings(B, n_boot = 500)
 Rprof(NULL)
 ozet_prof <- summaryRprof("boot.prof")
-head(ozet_prof$by.self, 15)
+head(ozet_prof$by.total, 15)
 ```
 
 ```{r rprof-run, echo=FALSE}
@@ -100,7 +99,7 @@ Rprof("boot.prof", interval = 0.01)
 boot_loadings(B, n_boot = 500)
 Rprof(NULL)
 ozet_prof <- summaryRprof("boot.prof")
-knitr::kable(head(ozet_prof$by.self, 15), digits = 3)
+knitr::kable(head(ozet_prof$by.total, 15), digits = 3)
 ```
 
 ## profvis
