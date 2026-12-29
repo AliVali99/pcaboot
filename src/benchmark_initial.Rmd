@@ -1,0 +1,118 @@
+---
+title: "Benchmark — boot_loadings"
+output:
+  github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, fig.width = 6, fig.height = 4)
+
+# Paketi yükle (paket klasöründeyken)
+if (requireNamespace("devtools", quietly = TRUE)) {
+  try(devtools::load_all(), silent = TRUE)
+}
+
+library(bench)
+library(ggplot2)
+
+set.seed(1)
+B <- matrix(rnorm(1000 * 20), nrow = 1000)
+colnames(B) <- paste0("V", 1:20)
+```
+
+## Ortam
+
+- R: `r R.version.string`
+- Tarih: `r Sys.Date()`
+- Veri: 1000 × 20
+
+## Tek çalıştırma (`n_boot = 100`)
+
+```{r single-run}
+t <- system.time(fit <- boot_loadings(B, n_boot = 100))
+t
+data.frame(
+  metric = c("user", "system", "elapsed"),
+  value  = c(t[["user.self"]], t[["sys.self"]], t[["elapsed"]])
+)
+```
+
+```{r single-run-plot, echo=FALSE}
+sure <- data.frame(
+  metric = c("user", "system", "elapsed"),
+  value  = c(t[["user.self"]], t[["sys.self"]], t[["elapsed"]])
+)
+ggplot(sure, aes(metric, value)) +
+  geom_col(fill = "#FFD92F", color = "black") +
+  geom_text(aes(label = round(value, 3)), vjust = -0.5) +
+  labs(title = "Single run: user / system / elapsed", y = "Seconds") +
+  theme_minimal()
+```
+
+## Ölçekleme (`bench::mark`)
+
+```{r bench}
+bm <- bench::mark(
+  n_boot_100 = boot_loadings(B, n_boot = 100),
+  n_boot_250 = boot_loadings(B, n_boot = 250),
+  n_boot_500 = boot_loadings(B, n_boot = 500),
+  check = FALSE,
+  iterations = 10,
+  warmup = 2
+)
+
+ozet <- data.frame(
+  ifade     = as.character(bm$expression),
+  min_ms    = round(as.numeric(bm$min) * 1000, 1),
+  median_ms = round(as.numeric(bm$median) * 1000, 1),
+  mem_MB    = round(as.numeric(bm$mem_alloc) / 1024^2, 2),
+  n_itr     = bm$n_itr
+)
+ozet
+```
+
+```{r bench-plot, echo=FALSE}
+ggplot(ozet, aes(ifade, median_ms)) +
+  geom_col(fill = "#2166AC") +
+  geom_text(aes(label = paste0(median_ms, " ms")), vjust = -0.5) +
+  labs(title = "Median runtime", x = "", y = "ms") +
+  theme_minimal()
+
+ggplot(ozet, aes(ifade, mem_MB)) +
+  geom_col(fill = "#B2182B") +
+  geom_text(aes(label = paste0(mem_MB, " MB")), vjust = -0.5) +
+  labs(title = "Memory allocation", x = "", y = "MB") +
+  theme_minimal()
+```
+
+## Rprof özeti
+
+```{r rprof, eval=FALSE}
+Rprof("boot.prof", interval = 0.01)
+boot_loadings(B, n_boot = 500)
+Rprof(NULL)
+ozet_prof <- summaryRprof("boot.prof")
+head(ozet_prof$by.self, 15)
+```
+
+```{r rprof-run, echo=FALSE}
+Rprof("boot.prof", interval = 0.01)
+boot_loadings(B, n_boot = 500)
+Rprof(NULL)
+ozet_prof <- summaryRprof("boot.prof")
+knitr::kable(head(ozet_prof$by.self, 15), digits = 3)
+```
+
+## profvis
+
+`profvis` interaktif HTML üretir; bu rapora gömülmez. Ayrı çalıştır:
+
+```{r profvis, eval=FALSE}
+profvis::profvis(boot_loadings(B, n_boot = 500), interval = 0.01)
+```
+
+```{r save-rds, include=FALSE}
+dir.create("docs/benchmark", showWarnings = FALSE, recursive = TRUE)
+saveRDS(bm, "docs/benchmark/bm_results.rds")
+write.csv(ozet, "docs/benchmark/ozet.csv", row.names = FALSE)
+```
