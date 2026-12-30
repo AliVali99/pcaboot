@@ -28,7 +28,7 @@ colnames(B) <- paste0("V", 1:20)
 ## Tek çalıştırma (`n_boot = 100`)
 
 ```{r single-run}
-t <- system.time(fit <- boot_loadings(B, n_boot = 100))
+t <- system.time(fit <- boot_loadings(B, n_boot = 10))
 t
 data.frame(
   metric = c("user", "system", "elapsed"),
@@ -54,7 +54,7 @@ ggplot(sure, aes(metric, value)) +
 bm <- bench::mark(
   n_boot_100 = boot_loadings(B, n_boot = 100),
   n_boot_250 = boot_loadings(B, n_boot = 250),
-  n_boot_500 = boot_loadings(B, n_boot = 500),
+  n_boot_500 = boot_loadings(B, n_boot = 50),
   check = FALSE,
   iterations = 10,
   warmup = 2
@@ -88,7 +88,7 @@ ggplot(ozet, aes(ifade, mem_MB)) +
 
 ```{r rprof, eval=FALSE}
 Rprof("boot.prof", interval = 0.01)
-boot_loadings(B, n_boot = 500)
+boot_loadings(B, n_boot = 1000)
 Rprof(NULL)
 ozet_prof <- summaryRprof("boot.prof")
 head(ozet_prof$by.total, 15)
@@ -96,10 +96,12 @@ head(ozet_prof$by.total, 15)
 
 ```{r rprof-run, echo=FALSE}
 Rprof("boot.prof", interval = 0.01)
-boot_loadings(B, n_boot = 500)
+boot_loadings(B, n_boot = 1000)
 Rprof(NULL)
 ozet_prof <- summaryRprof("boot.prof")
-knitr::kable(head(ozet_prof$by.total, 15), digits = 3)
+library(tibble)
+df <- tibble::rownames_to_column(ozet_prof$by.total, var = "function_name")
+knitr::kable(head(df, 15))
 ```
 
 ## profvis
