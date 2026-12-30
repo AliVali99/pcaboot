@@ -17,11 +17,11 @@ boot_loadings <- function(data, n_boot = 100, n_components = NULL,
                           rotate = NULL, na_action = "error",
                           k_nn = 5, seed = NULL,
                           return_boot = FALSE) {
-
   if (!is.null(seed)) set.seed(seed)
   if (!is.null(rotate) && !rotate %in% c("none", "varimax", "promax"))
     stop("rotate: 'none', 'varimax' or 'promax'")
 
+  # drop non-numeric cols silently, pca needs a matrix anyway
   if (is.data.frame(data))
     data <- data[, vapply(data, is.numeric, logical(1)), drop = FALSE]
   data <- as.matrix(data)
@@ -29,8 +29,7 @@ boot_loadings <- function(data, n_boot = 100, n_components = NULL,
 
   data <- .impute_na(data, na_action, k_nn)
 
-  n_obs  <- nrow(data)
-  n_vars <- ncol(data)
+  n_obs  <- nrow(data); n_vars <- ncol(data)
   if (n_obs < 3 || n_vars < 2) stop("Need >=3 rows and >=2 columns.")
 
   pca_reference <- prcomp(data, center = TRUE, scale. = TRUE)
@@ -73,8 +72,7 @@ boot_loadings <- function(data, n_boot = 100, n_components = NULL,
   })
 
   variable_names <- colnames(data)
-  if (is.null(variable_names))
-    variable_names <- paste0("V", seq_len(n_vars))
+  if (is.null(variable_names)) variable_names <- paste0("V", seq_len(n_vars))
   component_names <- paste0("PC", seq_len(n_components))
   dim_names <- list(variable_names, component_names)
 
@@ -107,13 +105,11 @@ boot_loadings <- function(data, n_boot = 100, n_components = NULL,
   if (!anyNA(data)) return(data)
   if (method == "error") stop("data has NA.")
   if (method == "omit")  return(na.omit(data))
-
   if (method == "knn") {
     if (!requireNamespace("VIM", quietly = TRUE))
       stop("Package 'VIM' is required for na_action = 'knn'.")
     return(as.matrix(VIM::kNN(data, k = k_neighbors, imp_var = FALSE)))
   }
-
   if (!requireNamespace("mice", quietly = TRUE))
     stop("Package 'mice' is required for na_action = 'mean'/'median'.")
   imputed <- mice::mice(data, method = method, m = 1, maxit = 1,
@@ -128,18 +124,111 @@ boot_loadings <- function(data, n_boot = 100, n_components = NULL,
          promax  = unclass(stats::promax(loadings_matrix)$loadings))
 }
 
-# --- print ---
-#' @export
-print.boot_loadings <- function(x, ..., plot = FALSE, plot_type = "all") {
-  cat("\nBootstrap PCA Loadings\n======================\n")
+# --- shared helpers ---
+.print_header <- function(x, title = "Bootstrap PCA Loadings",
+                          details = TRUE) {
+  cat("\n", title, "\n", strrep("=", nchar(title)), "\n", sep = "")
   cat("Bootstrap runs :", x$n_ok, "of", x$n_boot, "\n")
   if (!is.null(x$n_failed) && x$n_failed > 0)
     cat("Failed runs    :", x$n_failed, "\n")
   cat("Variables      :", nrow(x$mean_loadings), "\n")
   cat("Components     :", ncol(x$mean_loadings), "\n")
-  if (!is.null(x$rotate) && x$rotate != "none")
-    cat("Rotation       :", x$rotate, "\n")
-  cat("NA handling    :", x$na_action, "\n\n")
+  if (isTRUE(details)) {
+    if (!is.null(x$rotate) && x$rotate != "none")
+      cat("Rotation       :", x$rotate, "\n")
+    cat("NA handling    :", x$na_action, "\n")
+  }
+  cat("\n")
+}
+
+.empty_df <- function(...) {
+  nms <- c(...)
+  df <- setNames(lapply(nms, function(n)
+    if (n %in% c("component", "variable")) character(0) else numeric(0)), nms)
+  as.data.frame(df, stringsAsFactors = FALSE)
+}
+
+.require_ggplot <- function() {
+  if (!requireNamespace("ggplot2", quietly = TRUE))
+    stop("Package 'ggplot2' is required for plotting.")
+}
+
+.matrix_to_long <- function(M, value_name = "value") {
+  plot_data <- as.data.frame(as.table(M))
+  names(plot_data) <- c("variable", "component", value_name)
+  plot_data$variable  <- factor(plot_data$variable,  levels = rev(rownames(M)))
+  plot_data$component <- factor(plot_data$component, levels = colnames(M))
+  plot_data
+}
+
+.mask_na_false <- function(mask) {
+  mask[is.na(mask)] <- FALSE
+  mask
+}
+
+.significant_mask <- function(x) {
+  .mask_na_false((x$ci_lower > 0) | (x$ci_upper < 0))
+}
+
+.unstable_mask <- function(x, sign_threshold = 0.8, sd_threshold = NULL) {
+  mask <- x$sign_consistency < sign_threshold
+  if (!is.null(sd_threshold))
+    mask <- mask | (x$sd_loadings > sd_threshold)
+  .mask_na_false(mask)
+}
+
+.top_indices <- function(values, n = 3, threshold = NULL) {
+  ordering <- order(abs(values), decreasing = TRUE)
+  indices <- ordering[seq_len(min(n, length(ordering)))]
+  if (!is.null(threshold))
+    indices <- indices[abs(values[indices]) >= threshold]
+  indices
+}
+
+.cell_df <- function(x, cells, extra = list()) {
+  df <- data.frame(
+    component = colnames(x$mean_loadings)[cells[, 2]],
+    variable  = rownames(x$mean_loadings)[cells[, 1]],
+    mean      = round(x$mean_loadings[cells], 3),
+    stringsAsFactors = FALSE
+  )
+  for (nm in names(extra))
+    df[[nm]] <- round(extra[[nm]][cells], 3)
+  df
+}
+
+.tile_heatmap <- function(M, title, limits = NULL,
+                          overlay_mask = NULL, text = TRUE) {
+  .require_ggplot()
+  plot_data <- .matrix_to_long(M)
+  p <- ggplot2::ggplot(plot_data,
+                       ggplot2::aes(component, variable, fill = value)) +
+    ggplot2::geom_tile()
+  if (isTRUE(text))
+    p <- p + ggplot2::geom_text(
+      ggplot2::aes(label = sprintf("%.2f", value)), size = 3)
+  p <- if (is.null(limits)) {
+    max_abs <- max(abs(M), na.rm = TRUE)
+    p + ggplot2::scale_fill_gradient2(low = "#2166AC", mid = "white",
+                                      high = "#B2182B", midpoint = 0, limits = c(-max_abs, max_abs))
+  } else {
+    p + ggplot2::scale_fill_gradient(low = "#F7F7F7", high = "#2166AC",
+                                     limits = limits)
+  }
+  if (!is.null(overlay_mask)) {
+    overlay <- plot_data[as.vector(overlay_mask), , drop = FALSE]
+    p <- p + ggplot2::geom_point(data = overlay,
+                                 ggplot2::aes(component, variable),
+                                 shape = 4, size = 2.5, color = "black")
+  }
+  p + ggplot2::labs(title = title, x = "Component", y = "") +
+    ggplot2::theme_minimal()
+}
+
+# --- print ---
+#' @export
+print.boot_loadings <- function(x, ..., plot = FALSE, plot_type = "all") {
+  .print_header(x)
   print(round(x$mean_loadings, 3))
   if (isTRUE(plot)) plot(x, type = plot_type)
   invisible(x)
@@ -149,71 +238,54 @@ print.boot_loadings <- function(x, ..., plot = FALSE, plot_type = "all") {
 #' @export
 summary.boot_loadings <- function(object, ...,
                                   which = c("mean", "sd", "ci", "sign"),
-                                  top = NULL,
-                                  component = FALSE,
-                                  significant = FALSE,
-                                  unstable = FALSE,
-                                  interpret = FALSE,
-                                  full = FALSE,
-                                  threshold = 0.3,
-                                  sign_threshold = 0.8,
+                                  top = NULL, component = FALSE,
+                                  significant = FALSE, unstable = FALSE,
+                                  interpret = FALSE, full = FALSE,
+                                  threshold = 0.3, sign_threshold = 0.8,
                                   sd_threshold = NULL,
-                                  plot = FALSE,
-                                  plot_type = "all",
-                                  plots = FALSE,
-                                  plot_top = FALSE,
-                                  plot_component = FALSE,
-                                  plot_significant = FALSE,
-                                  plot_unstable = FALSE) {
+                                  plot = FALSE, plot_type = "all") {
   which <- match.arg(which, several.ok = TRUE)
   if (isTRUE(full)) {
     top <- if (is.null(top)) 3L else top
     component <- significant <- unstable <- interpret <- TRUE
   }
-  if (isTRUE(plots)) {
-    plot_top <- plot_component <- plot_significant <- plot_unstable <- TRUE
-  }
 
-  cat("\nSummary: Bootstrap PCA Loadings\n")
-  cat("===============================\n")
-  cat("Bootstrap runs :", object$n_ok, "of", object$n_boot, "\n")
-  if (!is.null(object$n_failed) && object$n_failed > 0)
-    cat("Failed runs    :", object$n_failed, "\n")
-  cat("Variables      :", nrow(object$mean_loadings), "\n")
-  cat("Components     :", ncol(object$mean_loadings), "\n\n")
+  # plot spec: FALSE/NULL → none; TRUE → plot_type; character vector → explicit
+  if (isFALSE(plot) || is.null(plot)) plot_spec <- character(0)
+  else if (isTRUE(plot)) plot_spec <- plot_type
+  else plot_spec <- as.character(plot)
+
+  plot_main   <- intersect(plot_spec, c("all", "scree", "loadings",
+                                        "ci", "sign", "biplot"))
+  plot_top_f  <- "top"         %in% plot_spec
+  plot_comp_f <- "component"   %in% plot_spec
+  plot_sig_f  <- "significant" %in% plot_spec
+  plot_uns_f  <- "unstable"    %in% plot_spec
+
+  .print_header(object, title = "Summary: Bootstrap PCA Loadings",
+                details = FALSE)
 
   section_map <- list(
-    mean = "mean_loadings",
-    sd   = "sd_loadings",
-    ci   = c("ci_lower", "ci_upper"),
-    sign = "sign_consistency"
+    mean = "mean_loadings", sd = "sd_loadings",
+    ci   = c("ci_lower", "ci_upper"), sign = "sign_consistency"
   )
-  for (section in which) {
-    for (field in section_map[[section]]) {
-      cat(field, ":\n")
-      print(round(object[[field]], 3))
-      cat("\n")
-    }
+  for (field in unlist(section_map[which], use.names = FALSE)) {
+    cat(field, ":\n"); print(round(object[[field]], 3)); cat("\n")
   }
 
   if (!is.null(top)) {
     top_table <- .top_loadings_df(object, n = top, threshold = threshold)
     cat("Top loadings (n =", top, ", threshold =", threshold, "):\n")
     if (is.null(top_table) || nrow(top_table) == 0)
-      cat("  (esigi gecen yuk yok)\n")
-    else
-      print(top_table)
+      cat("  (esigi gecen yuk yok)\n") else print(top_table)
     cat("\n")
-    if (isTRUE(plot_top))
+    if (plot_top_f)
       print(.plot_top_loadings(object, n = top, threshold = threshold))
   }
 
   if (isTRUE(component)) {
-    cat("Component summary:\n")
-    print(.component_summary_df(object))
-    cat("\n")
-    if (isTRUE(plot_component))
-      print(.plot_component_summary(object))
+    cat("Component summary:\n"); print(.component_summary_df(object)); cat("\n")
+    if (plot_comp_f) print(.plot_component_summary(object))
   }
 
   if (isTRUE(significant)) {
@@ -222,8 +294,7 @@ summary.boot_loadings <- function(object, ...,
         nrow(significant_table), "cells\n")
     if (nrow(significant_table) > 0) print(significant_table)
     cat("\n")
-    if (isTRUE(plot_significant))
-      print(.plot_significant(object))
+    if (plot_sig_f) print(.plot_significant(object))
   }
 
   if (isTRUE(unstable)) {
@@ -238,29 +309,26 @@ summary.boot_loadings <- function(object, ...,
     cat(message_text, ":", nrow(unstable_table), "cells\n")
     if (nrow(unstable_table) > 0) print(unstable_table)
     cat("\n")
-    if (isTRUE(plot_unstable))
+    if (plot_uns_f)
       print(.plot_unstable(object, sign_threshold, sd_threshold))
   }
 
-  if (isTRUE(interpret)) {
-    .interpret_lines(object,
-                     top = if (is.null(top)) 3L else top,
+  if (isTRUE(interpret))
+    .interpret_lines(object, top = if (is.null(top)) 3L else top,
                      threshold = threshold)
-  }
 
-  if (isTRUE(plot)) plot(object, type = plot_type)
+  if (length(plot_main) > 0)
+    for (single_type in plot_main) plot(object, type = single_type)
+
   invisible(object)
 }
 
-# --- summary/interpret iç yardımcıları ---
+# --- summary/interpret helpers ---
 .top_loadings_df <- function(x, n = 3, threshold = NULL) {
   loadings_matrix <- x$mean_loadings
   rows <- lapply(seq_len(ncol(loadings_matrix)), function(component_index) {
     values <- loadings_matrix[, component_index]
-    ordering <- order(abs(values), decreasing = TRUE)
-    indices <- ordering[seq_len(min(n, length(ordering)))]
-    if (!is.null(threshold))
-      indices <- indices[abs(values[indices]) >= threshold]
+    indices <- .top_indices(values, n, threshold)
     if (length(indices) == 0) return(NULL)
     data.frame(
       component = colnames(loadings_matrix)[component_index],
@@ -274,10 +342,8 @@ summary.boot_loadings <- function(object, ...,
   })
   rows <- rows[!vapply(rows, is.null, logical(1))]
   if (length(rows) == 0)
-    return(data.frame(component = character(0), variable = character(0),
-                      loading = numeric(0), ci_lo = numeric(0),
-                      ci_hi = numeric(0), sign_cons = numeric(0),
-                      stringsAsFactors = FALSE))
+    return(.empty_df("component", "variable", "loading",
+                     "ci_lo", "ci_hi", "sign_cons"))
   do.call(rbind, rows)
 }
 
@@ -300,62 +366,32 @@ summary.boot_loadings <- function(object, ...,
 }
 
 .significant_df <- function(x) {
-  lower <- x$ci_lower
-  upper <- x$ci_upper
-  significant_mask <- (lower > 0) | (upper < 0)
-  significant_mask[is.na(significant_mask)] <- FALSE
-  cells <- which(significant_mask, arr.ind = TRUE)
+  cells <- which(.significant_mask(x), arr.ind = TRUE)
   if (nrow(cells) == 0)
-    return(data.frame(component = character(0), variable = character(0),
-                      mean = numeric(0), ci_lo = numeric(0),
-                      ci_hi = numeric(0), sign_cons = numeric(0),
-                      stringsAsFactors = FALSE))
-  data.frame(
-    component = colnames(lower)[cells[, 2]],
-    variable  = rownames(lower)[cells[, 1]],
-    mean      = round(x$mean_loadings[cells], 3),
-    ci_lo     = round(lower[cells], 3),
-    ci_hi     = round(upper[cells], 3),
-    sign_cons = round(x$sign_consistency[cells], 3),
-    stringsAsFactors = FALSE
-  )
+    return(.empty_df("component", "variable", "mean",
+                     "ci_lo", "ci_hi", "sign_cons"))
+  .cell_df(x, cells, list(
+    ci_lo = x$ci_lower, ci_hi = x$ci_upper, sign_cons = x$sign_consistency
+  ))
 }
 
 .unstable_df <- function(x, sign_threshold = 0.8, sd_threshold = NULL) {
-  sign_matrix <- x$sign_consistency
-  sd_matrix   <- x$sd_loadings
-  flag_mask <- sign_matrix < sign_threshold
-  if (!is.null(sd_threshold))
-    flag_mask <- flag_mask | (sd_matrix > sd_threshold)
-  flag_mask[is.na(flag_mask)] <- FALSE
-  cells <- which(flag_mask, arr.ind = TRUE)
+  cells <- which(.unstable_mask(x, sign_threshold, sd_threshold), arr.ind = TRUE)
   if (nrow(cells) == 0)
-    return(data.frame(component = character(0), variable = character(0),
-                      mean = numeric(0), sd = numeric(0),
-                      sign_cons = numeric(0), stringsAsFactors = FALSE))
-  data.frame(
-    component = colnames(sign_matrix)[cells[, 2]],
-    variable  = rownames(sign_matrix)[cells[, 1]],
-    mean      = round(x$mean_loadings[cells], 3),
-    sd        = round(sd_matrix[cells], 3),
-    sign_cons = round(sign_matrix[cells], 3),
-    stringsAsFactors = FALSE
-  )
+    return(.empty_df("component", "variable", "mean", "sd", "sign_cons"))
+  .cell_df(x, cells, list(
+    sd = x$sd_loadings, sign_cons = x$sign_consistency
+  ))
 }
 
 .interpret_lines <- function(x, top = 3, threshold = 0.3) {
   loadings_matrix <- x$mean_loadings
   for (component_index in seq_len(ncol(loadings_matrix))) {
     values <- loadings_matrix[, component_index]
-    ordering <- order(abs(values), decreasing = TRUE)
-    indices <- ordering[seq_len(min(top, length(ordering)))]
-    indices <- indices[abs(values[indices]) >= threshold]
+    indices <- .top_indices(values, top, threshold)
     cat(sprintf("\n%s (yuk esigi %.2f):\n",
                 colnames(loadings_matrix)[component_index], threshold))
-    if (length(indices) == 0) {
-      cat("  guclu yuk yok\n")
-      next
-    }
+    if (length(indices) == 0) { cat("  guclu yuk yok\n"); next }
     for (variable_index in indices) {
       direction <- if (values[variable_index] > 0) "+" else "-"
       cat(sprintf("  %s %s (%.2f, CI [%.2f, %.2f], sign %.2f)\n",
@@ -370,10 +406,9 @@ summary.boot_loadings <- function(object, ...,
   invisible(x)
 }
 
-# --- section plot helpers (ggplot2) ---
+# --- section plot helpers (surface 2) ---
 .plot_top_loadings <- function(x, n = 3, threshold = NULL) {
-  if (!requireNamespace("ggplot2", quietly = TRUE))
-    stop("Package 'ggplot2' is required for plotting.")
+  .require_ggplot()
   top_table <- .top_loadings_df(x, n = n, threshold = threshold)
   if (is.null(top_table) || nrow(top_table) == 0) {
     message("No top loadings to plot.")
@@ -394,8 +429,7 @@ summary.boot_loadings <- function(object, ...,
 }
 
 .plot_component_summary <- function(x) {
-  if (!requireNamespace("ggplot2", quietly = TRUE))
-    stop("Package 'ggplot2' is required for plotting.")
+  .require_ggplot()
   component_table <- .component_summary_df(x)
   ggplot2::ggplot(component_table, ggplot2::aes(x = component)) +
     ggplot2::geom_col(ggplot2::aes(y = prop_var), fill = "#2166AC") +
@@ -409,86 +443,30 @@ summary.boot_loadings <- function(object, ...,
 }
 
 .plot_significant <- function(x) {
-  if (!requireNamespace("ggplot2", quietly = TRUE))
-    stop("Package 'ggplot2' is required for plotting.")
-  loadings_matrix <- x$mean_loadings
-  lower <- x$ci_lower
-  upper <- x$ci_upper
-  significant_mask <- (lower > 0) | (upper < 0)
-  significant_mask[is.na(significant_mask)] <- FALSE
-  plot_data <- as.data.frame(as.table(loadings_matrix))
-  names(plot_data) <- c("variable", "component", "value")
-  plot_data$significant <- as.vector(significant_mask)
-  plot_data$variable <- factor(plot_data$variable,
-                               levels = rev(rownames(loadings_matrix)))
-  plot_data$component <- factor(plot_data$component,
-                                levels = colnames(loadings_matrix))
-  ggplot2::ggplot(plot_data,
-                  ggplot2::aes(component, variable)) +
-    ggplot2::geom_tile(ggplot2::aes(fill = value)) +
-    ggplot2::geom_point(data = plot_data[plot_data$significant, ,
-                                         drop = FALSE],
-                        ggplot2::aes(component, variable),
-                        shape = 4, size = 2.5, color = "black") +
-    ggplot2::scale_fill_gradient2(low = "#2166AC", mid = "white",
-                                  high = "#B2182B", midpoint = 0) +
-    ggplot2::labs(title = "Significant Loadings (CI excludes 0)",
-                  x = "Component", y = "") +
-    ggplot2::theme_minimal()
+  .tile_heatmap(x$mean_loadings,
+                "Significant Loadings (CI excludes 0)",
+                overlay_mask = .significant_mask(x), text = FALSE)
 }
 
 .plot_unstable <- function(x, sign_threshold = 0.8, sd_threshold = NULL) {
-  if (!requireNamespace("ggplot2", quietly = TRUE))
-    stop("Package 'ggplot2' is required for plotting.")
-  sign_matrix <- x$sign_consistency
-  sd_matrix   <- x$sd_loadings
-  flag_mask <- sign_matrix < sign_threshold
-  if (!is.null(sd_threshold))
-    flag_mask <- flag_mask | (sd_matrix > sd_threshold)
-  flag_mask[is.na(flag_mask)] <- FALSE
-  plot_data <- as.data.frame(as.table(sign_matrix))
-  names(plot_data) <- c("variable", "component", "sign_cons")
-  plot_data$unstable <- as.vector(flag_mask)
-  plot_data$variable <- factor(plot_data$variable,
-                               levels = rev(rownames(sign_matrix)))
-  plot_data$component <- factor(plot_data$component,
-                                levels = colnames(sign_matrix))
-  ggplot2::ggplot(plot_data,
-                  ggplot2::aes(component, variable, fill = sign_cons)) +
-    ggplot2::geom_tile() +
-    ggplot2::geom_point(data = plot_data[plot_data$unstable, ,
-                                         drop = FALSE],
-                        ggplot2::aes(component, variable),
-                        shape = 4, size = 2.5, color = "black") +
-    ggplot2::scale_fill_gradient(low = "#F7F7F7", high = "#2166AC",
-                                 limits = c(0, 1)) +
-    ggplot2::labs(title = "Unstable Loadings",
-                  x = "Component", y = "") +
-    ggplot2::theme_minimal()
+  .tile_heatmap(x$sign_consistency, "Unstable Loadings",
+                limits = c(0, 1),
+                overlay_mask = .unstable_mask(x, sign_threshold, sd_threshold),
+                text = FALSE)
 }
 
-# --- plots (ggplot2) ---
+# --- surface 1: PCA plots (plot.boot_loadings) ---
 #' @export
 plot.boot_loadings <- function(x,
                                type = c("all", "scree", "loadings",
                                         "ci", "sign", "biplot"),
                                components = NULL) {
   type <- match.arg(type)
-  if (!requireNamespace("ggplot2", quietly = TRUE))
-    stop("Package 'ggplot2' is required for plotting.")
+  .require_ggplot()
 
   pick <- function(matrix_data) {
     if (is.null(components)) matrix_data
     else matrix_data[, components, drop = FALSE]
-  }
-  to_long_df <- function(matrix_data) {
-    plot_data <- as.data.frame(as.table(matrix_data))
-    names(plot_data) <- c("variable", "component", "value")
-    plot_data$variable  <- factor(plot_data$variable,
-                                  levels = rev(rownames(matrix_data)))
-    plot_data$component <- factor(plot_data$component,
-                                  levels = colnames(matrix_data))
-    plot_data
   }
 
   plot_scree <- function() {
@@ -501,49 +479,23 @@ plot.boot_loadings <- function(x,
       ggplot2::theme_minimal()
   }
 
-  plot_loadings <- function() {
-    matrix_data <- pick(x$mean_loadings)
-    plot_data   <- to_long_df(matrix_data)
-    max_abs     <- max(abs(matrix_data))
-    ggplot2::ggplot(plot_data,
-                    ggplot2::aes(component, variable, fill = value)) +
-      ggplot2::geom_tile() +
-      ggplot2::geom_text(
-        ggplot2::aes(label = sprintf("%.2f", value)), size = 3
-      ) +
-      ggplot2::scale_fill_gradient2(low = "#2166AC", mid = "white",
-                                    high = "#B2182B", midpoint = 0,
-                                    limits = c(-max_abs, max_abs)) +
-      ggplot2::labs(title = "Mean Loadings", x = "Component", y = "") +
-      ggplot2::theme_minimal()
-  }
+  plot_loadings <- function()
+    .tile_heatmap(pick(x$mean_loadings), "Mean Loadings")
 
-  plot_sign <- function() {
-    plot_data <- to_long_df(pick(x$sign_consistency))
-    ggplot2::ggplot(plot_data,
-                    ggplot2::aes(component, variable, fill = value)) +
-      ggplot2::geom_tile() +
-      ggplot2::geom_text(
-        ggplot2::aes(label = sprintf("%.2f", value)), size = 3
-      ) +
-      ggplot2::scale_fill_gradient(low = "#F7F7F7", high = "#2166AC",
-                                   limits = c(0, 1)) +
-      ggplot2::labs(title = "Sign Consistency", x = "Component", y = "") +
-      ggplot2::theme_minimal()
-  }
+  plot_sign <- function()
+    .tile_heatmap(pick(x$sign_consistency), "Sign Consistency", c(0, 1))
 
   plot_ci <- function() {
     mean_matrix      <- pick(x$mean_loadings)
     ci_lower_matrix  <- pick(x$ci_lower)
     ci_upper_matrix  <- pick(x$ci_upper)
-    plot_data <- do.call(rbind, lapply(seq_len(ncol(mean_matrix)),
-                                       function(component_index) data.frame(
-                                         variable  = rownames(mean_matrix),
-                                         component = colnames(mean_matrix)[component_index],
-                                         mean      = mean_matrix[, component_index],
-                                         lo        = ci_lower_matrix[, component_index],
-                                         hi        = ci_upper_matrix[, component_index]
-                                       )))
+    plot_data <- data.frame(
+      variable  = rep(rownames(mean_matrix), times = ncol(mean_matrix)),
+      component = rep(colnames(mean_matrix), each  = nrow(mean_matrix)),
+      mean = as.vector(mean_matrix),
+      lo   = as.vector(ci_lower_matrix),
+      hi   = as.vector(ci_upper_matrix)
+    )
     plot_data$variable  <- factor(plot_data$variable,
                                   levels = rev(rownames(mean_matrix)))
     plot_data$component <- factor(plot_data$component,
@@ -576,8 +528,8 @@ plot.boot_loadings <- function(x,
     )
     variable_vectors <- data.frame(
       variable = rownames(pca$rotation),
-      PC1      = pca$rotation[, 1] * scale_factor,
-      PC2      = pca$rotation[, 2] * scale_factor
+      PC1 = pca$rotation[, 1] * scale_factor,
+      PC2 = pca$rotation[, 2] * scale_factor
     )
     ggplot2::ggplot() +
       ggplot2::geom_point(data = observations,
@@ -610,23 +562,23 @@ plot.boot_loadings <- function(x,
                             for (single_plot in plot_list) print(single_plot)
                             return(invisible(x))
                           }
-                        }
-  )
+                        })
 
   print(plot_object)
   invisible(plot_object)
 }
 
-# --- report kısayolu ---
+# --- report ---
 #' @export
 report.boot_loadings <- function(x, ..., table = TRUE, plot = TRUE,
-                                 plot_type = "all",
-                                 full = FALSE,
-                                 plots = FALSE) {
+                                 plot_type = "all", full = FALSE) {
   if (isTRUE(table)) {
-    if (isTRUE(full)) summary(x, full = TRUE, plots = plots)
-    else summary(x, plots = plots)
+    if (isTRUE(full)) summary(x, full = TRUE, plot = FALSE)
+    else summary(x, plot = FALSE)
   }
-  if (isTRUE(plot)) plot(x, type = plot_type)
+  if (!isFALSE(plot)) {
+    if (isTRUE(plot)) plot(x, type = plot_type)
+    else plot(x, type = plot)
+  }
   invisible(x)
 }
